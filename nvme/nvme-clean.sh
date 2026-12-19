@@ -11,7 +11,6 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
-BOLD='\033[1m'
 NC='\033[0m' # No Color
 
 # 1. 檢查 Root 權限
@@ -23,6 +22,11 @@ fi
 # 2. 檢查必要工具
 if ! command -v nvme &> /dev/null; then
     echo -e "${RED}[錯誤] 找不到 'nvme-cli'，請先安裝 (例如: apt install nvme-cli)${NC}"
+    exit 1
+fi
+
+if ! command -v gum &> /dev/null; then
+    echo -e "${RED}[錯誤] 找不到 'gum'，請先安裝 (https://github.com/charmbracelet/gum)${NC}"
     exit 1
 fi
 
@@ -72,74 +76,39 @@ get_mountpoints() {
     fi
 }
 
-read_key() {
-    local key="" rest=""
-    IFS= read -rsn1 key || true
-    case "$key" in
-        $'\x1b')
-            IFS= read -rsn2 -t 0.1 rest || true
-            case "$rest" in
-                '[A') printf 'up' ;;
-                '[B') printf 'down' ;;
-                *) printf 'other' ;;
-            esac ;;
-        ' ') printf 'space' ;;
-        '') printf 'enter' ;;
-        q|Q) printf 'quit' ;;
-        *) printf 'other' ;;
-    esac
-}
-
+# 以 gum choose 多選清除目標；選單項目以「NVME <編號>」開頭，用來對回 TARGET_* 陣列。
 select_targets() {
-    local cursor=0 count=${#TARGET_NAMESPACES[@]} i key
-    local -a SELECTED_FLAGS=()
+    local count=${#TARGET_NAMESPACES[@]} i line selection
+    local item_re='^NVME +([0-9]+) '
+    local -a options=()
     SELECTED_NAMESPACES=()
-    for ((i = 0; i < count; i++)); do SELECTED_FLAGS[i]=0; done
-
-    while true; do
-        printf '\033[H\033[2J'
-        echo -e "${BOLD}選擇要清除的 NVMe 磁碟${NC}"
-        echo "↑/↓ 移動  空白鍵 選取/取消  Enter 確認  q 離開"
-        echo "預設不選取任何磁碟。"
-        echo
-        for ((i = 0; i < count; i++)); do
-            local mark='[ ]'
-            [[ "${SELECTED_FLAGS[i]}" = 1 ]] && mark='[*]'
-            if [[ "$i" = "$cursor" ]]; then
-                printf '\033[7m> '
-            else
-                printf '  '
-            fi
-            printf '%s NVME %-2d %-24s %s (%s)\n' \
-                "$mark" "$((i + 1))" "${TARGET_MOUNTS[i]}" \
-                "${TARGET_NAMESPACES[i]}" "${TARGET_MODELS[i]}"
-            [[ "$i" = "$cursor" ]] && printf '\033[0m'
-        done
-
-        key=$(read_key)
-        case "$key" in
-            up) cursor=$(((cursor - 1 + count) % count)) ;;
-            down) cursor=$(((cursor + 1) % count)) ;;
-            space) SELECTED_FLAGS[cursor]=$((1 - SELECTED_FLAGS[cursor])) ;;
-            enter) break ;;
-            quit)
-                echo -e "\n${YELLOW}操作已取消。${NC}"
-                exit 0 ;;
-        esac
-    done
 
     for ((i = 0; i < count; i++)); do
-        [[ "${SELECTED_FLAGS[i]}" = 1 ]] && SELECTED_NAMESPACES+=("${TARGET_NAMESPACES[i]}")
+        options+=("$(printf 'NVME %-2d %-24s %s (%s)' \
+            "$((i + 1))" "${TARGET_MOUNTS[i]}" \
+            "${TARGET_NAMESPACES[i]}" "${TARGET_MODELS[i]}")")
     done
+
+    if ! selection=$(gum choose --no-limit \
+        --header "選擇要清除的 NVMe 磁碟（↑/↓ 移動，空白鍵 選取/取消，Enter 確認，Esc 離開）" \
+        -- "${options[@]}"); then
+        gum style --foreground 214 "操作已取消。"
+        exit 0
+    fi
+
+    while IFS= read -r line; do
+        [[ "$line" =~ $item_re ]] || continue
+        SELECTED_NAMESPACES+=("${TARGET_NAMESPACES[BASH_REMATCH[1] - 1]}")
+    done <<< "$selection"
+
     if [[ ${#SELECTED_NAMESPACES[@]} -eq 0 ]]; then
-        echo -e "\n${YELLOW}[提示] 沒有選取任何磁碟，未執行清除。${NC}"
+        gum style --foreground 214 "[提示] 沒有選取任何磁碟，未執行清除。"
         exit 0
     fi
 }
 
-echo -e "${CYAN}==================================================${NC}"
-echo -e "${CYAN}          NVMe 磁碟掃描與過濾程序                 ${NC}"
-echo -e "${CYAN}==================================================${NC}"
+gum style --border rounded --border-foreground 51 --foreground 51 \
+    --padding "0 4" --bold "NVMe 磁碟掃描與過濾程序"
 
 # 4. 掃描 NVMe 命名空間 (排除分割區與 USB)
 TARGET_NAMESPACES=()
@@ -201,23 +170,29 @@ if [[ -n "$ROOT_SOURCE" ]]; then
 fi
 
 # 5. 防呆警示與確認
-echo ""
-echo -e "${RED}!!!!!!!!!!!!!!!!!!!!!!!! 警告 !!!!!!!!!!!!!!!!!!!!!!!!${NC}"
-echo -e "${RED}即將永久清除「已選取」磁碟內的所有資料！${NC}"
-echo -e "${RED}包括所有分區、系統與檔案，抹除後無法復原。${NC}"
+WARNING_LINES=(
+    "!!! 警告 !!!"
+    "即將永久清除「已選取」磁碟內的所有資料！"
+    "包括所有分區、系統與檔案，抹除後無法復原。"
+    ""
+)
 for target in "${SELECTED_NAMESPACES[@]}"; do
     index=0
     for candidate in "${TARGET_NAMESPACES[@]}"; do
         [[ "$candidate" = "$target" ]] && break
         index=$((index + 1))
     done
-    echo -e "  - ${CYAN}NVME $((index + 1)) $target${NC} (${TARGET_MODELS[index]}, 序號: ${TARGET_SERIALS[index]}, 掛載點: ${TARGET_MOUNTS[index]})"
+    WARNING_LINES+=("- NVME $((index + 1)) $target (${TARGET_MODELS[index]}, 序號: ${TARGET_SERIALS[index]}, 掛載點: ${TARGET_MOUNTS[index]})")
 done
-echo -e "${RED}!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!${NC}"
-read -rp "只清除以上選取的磁碟。確定請輸入 'YES' (大寫): " CONFIRM
+echo ""
+gum style --border double --border-foreground 196 --foreground 196 \
+    --padding "0 2" -- "${WARNING_LINES[@]}"
+
+gum style --bold "只清除以上選取的磁碟。確定請輸入 'YES' (大寫)："
+CONFIRM=$(gum input --prompt "> " --placeholder "YES") || CONFIRM=""
 
 if [[ "$CONFIRM" != "YES" ]]; then
-    echo -e "${YELLOW}操作已取消。${NC}"
+    gum style --foreground 214 "操作已取消。"
     exit 0
 fi
 
