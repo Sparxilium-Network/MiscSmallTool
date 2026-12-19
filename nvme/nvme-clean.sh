@@ -25,9 +25,57 @@ if ! command -v nvme &> /dev/null; then
     exit 1
 fi
 
+# 依系統套件管理工具安裝 gum；發行版官方套件庫沒有時，改用 Charm 官方套件庫。
+install_gum() {
+    if command -v apt-get &> /dev/null; then
+        apt-get update && apt-get install -y gum && return 0
+        if ! command -v curl &> /dev/null || ! command -v gpg &> /dev/null; then
+            apt-get install -y curl gpg || return 1
+        fi
+        mkdir -p /etc/apt/keyrings &&
+            curl -fsSL https://repo.charm.sh/apt/gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/charm.gpg &&
+            echo 'deb [signed-by=/etc/apt/keyrings/charm.gpg] https://repo.charm.sh/apt/ * *' \
+                > /etc/apt/sources.list.d/charm.list &&
+            apt-get update && apt-get install -y gum
+    elif command -v dnf &> /dev/null || command -v yum &> /dev/null; then
+        local pm
+        pm=$(command -v dnf || command -v yum)
+        "$pm" install -y gum && return 0
+        printf '%s\n' '[charm]' 'name=Charm' 'baseurl=https://repo.charm.sh/yum/' \
+            'enabled=1' 'gpgcheck=1' 'gpgkey=https://repo.charm.sh/yum/gpg.key' \
+            > /etc/yum.repos.d/charm.repo &&
+            rpm --import https://repo.charm.sh/yum/gpg.key &&
+            "$pm" install -y gum
+    elif command -v pacman &> /dev/null; then
+        pacman -S --noconfirm --needed gum
+    elif command -v zypper &> /dev/null; then
+        zypper --non-interactive install gum
+    elif command -v apk &> /dev/null; then
+        apk add gum
+    else
+        echo -e "${RED}[錯誤] 無法辨識此系統的套件管理工具。${NC}"
+        return 1
+    fi
+}
+
 if ! command -v gum &> /dev/null; then
-    echo -e "${RED}[錯誤] 找不到 'gum'，請先安裝 (https://github.com/charmbracelet/gum)${NC}"
-    exit 1
+    echo -e "${YELLOW}[提示] 找不到 'gum' (https://github.com/charmbracelet/gum)。${NC}"
+    if [[ ! -t 0 ]]; then
+        echo -e "${RED}[錯誤] 非互動式終端機，無法詢問是否安裝，請先手動安裝 gum。${NC}"
+        exit 1
+    fi
+    read -rp "是否自動安裝 gum？[y/N]: " INSTALL_GUM || INSTALL_GUM=""
+    case "$INSTALL_GUM" in
+        y|Y|yes|YES) ;;
+        *)
+            echo -e "${YELLOW}未安裝 gum，程式結束。請手動安裝後再執行。${NC}"
+            exit 1 ;;
+    esac
+    if ! install_gum || ! command -v gum &> /dev/null; then
+        echo -e "${RED}[錯誤] gum 安裝失敗，請手動安裝後再執行。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}✓ gum 安裝完成。${NC}"
 fi
 
 if ! command -v udevadm &> /dev/null; then

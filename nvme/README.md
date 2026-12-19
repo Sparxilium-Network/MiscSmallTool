@@ -28,5 +28,6 @@ NVME 2  /                        /dev/nvme1n1 (Example SSD)
 ## 需求與注意事項
 
 - Linux、Bash、`nvme-cli`、`util-linux`（需有 `lsblk`、`findmnt`）、`udevadm`，以及 [`gum`](https://github.com/charmbracelet/gum)。
+- 找不到 `gum` 時，腳本會詢問是否自動安裝（支援 apt、dnf/yum、pacman、zypper、apk）。apt 與 dnf/yum 若在發行版官方套件庫找不到 gum，會加入 Charm 官方套件庫（`repo.charm.sh`）後再安裝。
 - 需要 root 權限與互動式終端機。
 - 清除會永久刪除所選磁碟資料。輸入 `YES` 前，請核對裝置路徑、型號、序號與掛載點。
